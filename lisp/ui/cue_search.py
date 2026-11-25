@@ -50,6 +50,13 @@ SEARCH_ACTION_PLAY_STAY = "play_stay"
 SEARCH_ACTION_PLAY_FOCUS = "play_focus"
 SEARCH_HIGHLIGHT_ROLE = Qt.UserRole + 1
 
+# Kinds of match, the higher the better
+MATCH_NONE = -1
+MATCH_FUZZY = 0
+MATCH_SUBSTRING = 1
+MATCH_WORD_START = 2
+MATCH_WORD = 3
+
 
 class CueSearchHighlightDelegate(QStyledItemDelegate):
     def paint(self, painter, option, index):
@@ -160,7 +167,8 @@ class CueSearchDialog(QDialog):
         self.actionLabel.setText(translate("CueSearch", "When activating:"))
         self.modifiersInfo.setText(
             translate(
-                "CueSearch", "Hold Ctrl to play louder or Shift to play quieter. "
+                "CueSearch",
+                "Hold Ctrl to play louder or Shift to play quieter. ",
             )
         )
 
@@ -250,7 +258,7 @@ class CueSearchDialog(QDialog):
                 if self._cue_state_color(cue) is None:
                     continue
 
-                matches.append((0, cue, name, description, None, None))
+                matches.append(((0,), cue, name, description, None, None))
                 continue
 
             name_match = self._match_text(name, query)
@@ -259,17 +267,21 @@ class CueSearchDialog(QDialog):
             if name_match is None and description_match is None:
                 continue
 
-            score = 0
-            if name_match is not None:
-                score += name_match["score"] + 1000
-            if description_match is not None:
-                score += description_match["score"]
-
             matches.append(
-                (score, cue, name, description, name_match, description_match)
+                (
+                    self._rank(name_match, description_match),
+                    cue,
+                    name,
+                    description,
+                    name_match,
+                    description_match,
+                )
             )
 
-        matches.sort(key=lambda item: (-item[0], item[1].index))
+        # Best rank first, then show order
+        matches.sort(
+            key=lambda item: (tuple(-v for v in item[0]), item[1].index)
+        )
 
         selected_item = None
         for (
@@ -318,9 +330,9 @@ class CueSearchDialog(QDialog):
 
             self.resultsView.setCurrentItem(selected_item)
             if query:
-                info_text = translate("CueSearch", "{count} cue(s) found.").format(
-                    count=len(matches)
-                )
+                info_text = translate(
+                    "CueSearch", "{count} cue(s) found."
+                ).format(count=len(matches))
             else:
                 info_text = translate(
                     "CueSearch",
@@ -415,7 +427,9 @@ class CueSearchDialog(QDialog):
         if SEARCH_ACTION_KEY in self._app.conf:
             self._app.conf.set(SEARCH_ACTION_KEY, action_mode)
         else:
-            self._app.conf.update({"search": {"cueSearch": {"action": action_mode}}})
+            self._app.conf.update(
+                {"search": {"cueSearch": {"action": action_mode}}}
+            )
         self._app.conf.write()
 
     def _refocus_dialog(self):
@@ -493,12 +507,15 @@ class CueSearchDialog(QDialog):
         folded_text = text.casefold()
         folded_query = query.casefold()
 
-        exact_index = folded_text.find(folded_query)
-        if exact_index >= 0:
+        exact = self._find_exact(folded_text, folded_query)
+        if exact is not None:
+            exact_index, kind = exact
             indices = tuple(range(exact_index, exact_index + len(folded_query)))
             return {
                 "indices": indices,
-                "score": 10000 + len(folded_query) * 100 - exact_index,
+                "kind": kind,
+                # Earlier occurrences first
+                "score": -exact_index,
             }
 
         indices = []
@@ -528,7 +545,63 @@ class CueSearchDialog(QDialog):
 
             previous = index
 
-        return {"indices": tuple(indices), "score": score}
+        return {"indices": tuple(indices), "kind": MATCH_FUZZY, "score": score}
+
+    @staticmethod
+    def _find_exact(folded_text, folded_query):
+        """Best exact occurrence of the query: (index, kind) or None.
+
+        A whole word beats the start of a word, which beats any substring.
+        """
+        escaped = re.escape(folded_query)
+        for pattern, kind in (
+            (r"(?<!\w){}(?!\w)".format(escaped), MATCH_WORD),
+            (r"(?<!\w){}".format(escaped), MATCH_WORD_START),
+        ):
+            found = re.search(pattern, folded_text)
+            if found is not None:
+                return found.start(), kind
+
+        index = folded_text.find(folded_query)
+        if index >= 0:
+            return index, MATCH_SUBSTRING
+
+        return None
+
+    @staticmethod
+    def _rank(name_match, description_match):
+        """Sort key (higher is better) for a cue matching the query.
+
+        The best kind of match decides: any exact match in the name, then any
+        exact match in the description, then fuzzy ones. Scores only break
+        ties between matches of the same kind.
+        """
+        name_kind = MATCH_NONE if name_match is None else name_match["kind"]
+        desc_kind = (
+            MATCH_NONE
+            if description_match is None
+            else description_match["kind"]
+        )
+
+        if name_kind > MATCH_FUZZY:
+            tier = 10 + name_kind
+        elif desc_kind > MATCH_FUZZY:
+            tier = 5 + desc_kind
+        elif name_kind == MATCH_FUZZY:
+            tier = 2
+        else:
+            tier = 1
+
+        name_score = name_match["score"] if name_match is not None else -1e9
+        desc_score = (
+            description_match["score"]
+            if description_match is not None
+            else -1e9
+        )
+        name_first = tier >= 10 or tier == 2
+        if name_first:
+            return (tier, name_score, desc_kind, desc_score)
+        return (tier, desc_score, name_kind, name_score)
 
     def _format_highlighted_text(self, text, match, color=None):
         if not text:
