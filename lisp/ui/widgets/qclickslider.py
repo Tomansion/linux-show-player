@@ -40,11 +40,10 @@ class QClickSlider(QSlider):
             if self.value() != value:
                 self.setValue(round(value))
                 self.sliderJumped.emit(self.value())
-                e.accept()
-            else:
-                e.ignore()
-        else:
-            super().mousePressEvent(e)
+
+        # The handle is now under the cursor: let QSlider grab it, so that
+        # keeping the button pressed and moving drags the slider.
+        super().mousePressEvent(e)
 
     def _control_rect(self):
         opt = QStyleOptionSlider()

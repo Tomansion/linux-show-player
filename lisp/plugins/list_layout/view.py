@@ -78,7 +78,9 @@ class ListLayoutView(QWidget):
         self.centralSplitter.setCollapsible(0, False)
 
         # PLAYING VIEW (center-right)
-        self.runView = RunningCuesListWidget(runModel, config, parent=self)
+        self.runView = RunningCuesListWidget(
+            runModel, listModel, config, parent=self
+        )
         self.runView.setMinimumWidth(200)
         self.runView.setSizePolicy(QSizePolicy.Minimum, QSizePolicy.Minimum)
         self.centralSplitter.addWidget(self.runView)

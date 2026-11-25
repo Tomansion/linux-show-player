@@ -17,13 +17,20 @@
 
 import re
 
-from PyQt5.QtCore import QT_TRANSLATE_NOOP
-from PyQt5.QtWidgets import QAction, QInputDialog, QMessageBox
+from PyQt5.QtCore import QT_TRANSLATE_NOOP, Qt
+from PyQt5.QtGui import QKeySequence
+from PyQt5.QtWidgets import (
+    QAction,
+    QInputDialog,
+    QMessageBox,
+    QSizePolicy,
+    QSplitter,
+)
 
 from lisp.command.model import ModelInsertItemsCommand, ModelMoveItemCommand
 from lisp.core.configuration import DummyConfiguration
 from lisp.core.properties import ProxyProperty
-from lisp.cues.cue import Cue
+from lisp.cues.cue import Cue, CueAction
 from lisp.cues.media_cue import MediaCue
 from lisp.layout.cue_layout import CueLayout
 from lisp.layout.cue_menu import (
@@ -36,6 +43,8 @@ from lisp.plugins.cart_layout.cue_widget import CueWidget
 from lisp.plugins.cart_layout.model import CueCartModel
 from lisp.plugins.cart_layout.page_widget import CartPageWidget
 from lisp.plugins.cart_layout.tab_widget import CartTabWidget
+from lisp.plugins.list_layout.models import RunningCueModel
+from lisp.plugins.list_layout.playing_view import PlayingPanel
 from lisp.ui.ui_utils import translate
 
 
@@ -64,6 +73,7 @@ class CartLayout(CueLayout):
     dbmeters_visible = ProxyProperty()
     accurate_time = ProxyProperty()
     countdown_mode = ProxyProperty()
+    playing_panel_visible = ProxyProperty()
 
     def __init__(self, application):
         super().__init__(application)
@@ -81,8 +91,33 @@ class CartLayout(CueLayout):
         self._cart_model.model_reset.connect(self.__model_reset)
 
         self._cart_view = CartTabWidget()
+        # Compact tabs, so that more of them fit beside the playing panel
+        self._cart_view.tabBar().setStyleSheet(
+            "#CartTabBar { font-size: 10pt; }"
+            "#CartTabBar::tab { min-width: 0px; height: 26px;"
+            " padding-left: 6px; padding-right: 6px; }"
+            "#CartTabBar::tab:selected { height: 30px; margin-bottom: -4px; }"
+        )
         self._cart_view.keyPressed.connect(self._key_pressed)
         self._cart_view.currentChanged.connect(self._tab_changed)
+
+        # Playing / recently played panel (right side)
+        self._running_model = RunningCueModel(self.cue_model)
+        self._playing_panel = PlayingPanel(
+            self._running_model, self.cue_model, CartLayout.Config
+        )
+        self._playing_panel.setMinimumWidth(200)
+        self._playing_panel.setSizePolicy(
+            QSizePolicy.Minimum, QSizePolicy.Minimum
+        )
+        # Like a Stop-All cue set to fade-out: a cue already fading out
+        # stops immediately, so pressing twice stops everything at once
+        self._playing_panel.stopAllRequested.connect(
+            lambda: self.execute_all(CueAction.FadeOutStop)
+        )
+        self._playing_panel.list.focusRequested.connect(self.reveal_cue)
+
+        self._view = CartLayoutView(self._cart_view, self._playing_panel)
 
         # Layout menu
         layout_menu = self.app.window.menuLayout
@@ -128,12 +163,23 @@ class CartLayout(CueLayout):
         self.show_accurate_action.triggered.connect(self._set_accurate_time)
         layout_menu.addAction(self.show_accurate_action)
 
+        self.show_playing_panel_action = QAction(parent=layout_menu)
+        self.show_playing_panel_action.setCheckable(True)
+        self.show_playing_panel_action.triggered.connect(
+            self._set_playing_panel_visible
+        )
+        self.show_playing_panel_action.setShortcut(QKeySequence("Ctrl+Alt+P"))
+        layout_menu.addAction(self.show_playing_panel_action)
+
         self._set_countdown_mode(CartLayout.Config["countdownMode"])
         self._set_dbmeters_visible(CartLayout.Config["show.dBMeters"])
         self._set_accurate_time(CartLayout.Config["show.accurateTime"])
         self._set_seek_bars_visible(CartLayout.Config["show.seekSliders"])
         self._set_volume_controls_visible(
             CartLayout.Config["show.volumeControls"]
+        )
+        self._set_playing_panel_visible(
+            CartLayout.Config.get("show.playingPanel", True)
         )
 
         # Context menu actions
@@ -197,6 +243,9 @@ class CartLayout(CueLayout):
         self.show_accurate_action.setText(
             translate("CartLayout", "Show accurate time")
         )
+        self.show_playing_panel_action.setText(
+            translate("CartLayout", "Show playing panel")
+        )
 
     @property
     def model(self):
@@ -204,7 +253,7 @@ class CartLayout(CueLayout):
 
     @property
     def view(self):
-        return self._cart_view
+        return self._view
 
     def cue_at(self, index):
         return self._cart_model.item(index)
@@ -334,6 +383,15 @@ class CartLayout(CueLayout):
         self.show_accurate_action.setChecked(enable)
         for widget in self._widgets():
             widget.showAccurateTiming(enable)
+
+    @playing_panel_visible.set
+    def _set_playing_panel_visible(self, visible):
+        self.show_playing_panel_action.setChecked(visible)
+        self._playing_panel.setVisible(visible)
+
+    @playing_panel_visible.get
+    def _get_playing_panel_visible(self):
+        return self.show_playing_panel_action.isChecked()
 
     @accurate_time.get
     def _get_accurate_time(self):
@@ -494,6 +552,26 @@ class CartLayout(CueLayout):
     def __model_reset(self):
         for page in self._cart_view.pages():
             page.reset()
+
+
+class CartLayoutView(QSplitter):
+    """Cart pages on the left, playing / recently played cues on the right."""
+
+    def __init__(self, cart_view, run_view, **kwargs):
+        super().__init__(Qt.Horizontal, **kwargs)
+        self.addWidget(cart_view)
+        self.addWidget(run_view)
+        self.setCollapsible(0, False)
+        self.setStretchFactor(0, 1)
+        self.setStretchFactor(1, 0)
+
+        self.__sized = False
+
+    def showEvent(self, event):
+        super().showEvent(event)
+        if not self.__sized:
+            self.__sized = True
+            self.setSizes((int(0.78 * self.width()), int(0.22 * self.width())))
 
 
 class RemovePageConfirmBox(QMessageBox):

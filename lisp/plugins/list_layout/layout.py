@@ -61,6 +61,7 @@ class ListLayout(CueLayout):
     selection_mode = ProxyProperty()
     view_sizes = ProxyProperty()
     go_key_disabled_while_playing = ProxyProperty()
+    playing_panel_visible = ProxyProperty()
 
     def __init__(self, application):
         super().__init__(application)
@@ -87,6 +88,8 @@ class ListLayout(CueLayout):
         self._view.controlButtons.interruptButton.clicked.connect(
             self.interrupt_all
         )
+        # Playing / recently played panel
+        self._view.runView.focusRequested.connect(self.reveal_cue)
         # Cue list
         self._view.listView.itemDoubleClicked.connect(self._double_clicked)
         self._view.listView.contextMenuInvoked.connect(self._context_invoked)
@@ -133,6 +136,14 @@ class ListLayout(CueLayout):
         )
         layout_menu.addAction(self.go_key_disabled_while_playing_action)
 
+        self.show_playing_panel_action = QAction(layout_menu)
+        self.show_playing_panel_action.setCheckable(True)
+        self.show_playing_panel_action.triggered.connect(
+            self._set_playing_panel_visible
+        )
+        self.show_playing_panel_action.setShortcut(QKeySequence("Ctrl+Alt+P"))
+        layout_menu.addAction(self.show_playing_panel_action)
+
         layout_menu.addSeparator()
 
         self.enable_view_resize_action = QAction(layout_menu)
@@ -155,6 +166,9 @@ class ListLayout(CueLayout):
         self._set_auto_continue(ListLayout.Config["autoContinue"])
         self._set_go_key_disabled_while_playing(
             ListLayout.Config["goKeyDisabledWhilePlaying"]
+        )
+        self._set_playing_panel_visible(
+            ListLayout.Config.get("show.playingPanel", True)
         )
 
         # Context menu actions
@@ -209,6 +223,9 @@ class ListLayout(CueLayout):
         )
         self.go_key_disabled_while_playing_action.setText(
             translate("ListLayout", "Disable GO Key While Playing")
+        )
+        self.show_playing_panel_action.setText(
+            translate("ListLayout", "Show playing panel")
         )
 
     @property
@@ -381,6 +398,15 @@ class ListLayout(CueLayout):
     @selection_mode.get
     def _get_selection_mode(self):
         return self.selection_mode_action.isChecked()
+
+    @playing_panel_visible.set
+    def _set_playing_panel_visible(self, visible):
+        self.show_playing_panel_action.setChecked(visible)
+        self._view.runView.setVisible(visible)
+
+    @playing_panel_visible.get
+    def _get_playing_panel_visible(self):
+        return self.show_playing_panel_action.isChecked()
 
     @view_sizes.get
     def _get_view_sizes(self):
